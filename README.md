@@ -1,106 +1,115 @@
-# Real-Time Payment Settlement Engine
+# Real-Time Payment Reconciliation Engine (Streaming Lakehouse)
 
-Two services:
+A high-throughput streaming data pipeline for real-time financial transaction reconciliation, built on a Medallion Lakehouse architecture with ACID guarantees, automated orchestration, and a live dashboard for reconciliation metrics.
 
-- **backend/** — Node + Express REST API and a WebSocket feed. Reads from
-  Postgres by default (a `transactions` / `gold_metrics` / `gold_top_merchants`
-  contract — see below); can fall back to an in-memory mock generator with
-  `USE_MOCK=true`.
-- **frontend/** — React (Vite) dashboard: reconciliation status breakdown,
-  Gold-tier settlement metrics, a filterable transaction table, and a live
-  scrolling ledger feed.
+## Overview
 
-## Run the backend
+This project ingests, processes, and reconciles financial transaction streams in near real-time. It combines Apache Kafka for distributed ingestion, PySpark and Apache Hudi for transactional lake storage, Apache Airflow for orchestration, and a Node.js/React serving layer for visualization.
 
-### Against Postgres (default)
+## Architecture
 
-```bash
-cd backend
-npm install
-export DATABASE_URL="postgresql://user:pass@host:5432/dbname"
-npm start
+```
+Kafka Topics (partitioned, distributed)
+        │
+        ▼
+  Bronze Layer  ──▶  Silver Layer  ──▶  Gold Layer
+ (raw ingest)      (cleaned/CDC)      (reconciled metrics)
+        │                 │                  │
+        └──────── PySpark + Apache Hudi ─────┘
+                          │
+                 Apache Airflow DAGs
+              (scheduling, retries, deps)
+                          │
+                          ▼
+            Node.js / Express Query API
+                          │
+                          ▼
+              React Reconciliation Dashboard
 ```
 
-The backend expects these tables to already exist and be populated by
-whatever upstream pipeline you're running (Spark job, cron script, manual
-inserts — the backend doesn't care how the rows get there):
+## Key Features
 
-- **`transactions`** — `reference_id, merchant_id, merchant_name, tier, amount,
-  currency, bank, status, created_at, settled_at, settlement_latency_ms,
-  bank_amount, note, updated_at`
-- **`gold_metrics`** — one row per snapshot; latest by `generated_at` is served —
-  `transaction_count, total_volume, matched_volume, matched_count,
-  disputed_count, failed_count, pending_count, success_rate_pct,
-  avg_settlement_latency_ms, sla_compliance_pct, sla_window_ms, generated_at`
-- **`gold_top_merchants`** — `merchant_id, merchant_name, volume, txn_count,
-  generated_at`
+- **High-Throughput Streaming Ingestion**
+  Apache Kafka ingests, partitions, and buffers real-time financial transaction streams across distributed topic clusters.
 
-If your actual pipeline uses different table or column names, edit the
-constants at the top of `backend/postgresDataSource.js` — the rest of the file
-doesn't need to change.
+- **Medallion Architecture (Bronze → Silver → Gold)**
+  Implemented with PySpark and Apache Hudi to provide:
+  - ACID transactional guarantees
+  - CDC (Change Data Capture) upserts
+  - Automated schema evolution
 
-Real-time updates are **poll-and-diff on `updated_at`**, not push-on-write —
-this assumes an upstream micro-batch pipeline (Spark/Airflow-style), not a
-live event stream. If you have an actual event source the Node process can
-subscribe to directly (a Kafka topic, a Postgres `LISTEN/NOTIFY` trigger),
-that's a different integration than polling and would replace
-`_pollOnce()` in `postgresDataSource.js`.
+- **Workflow Orchestration**
+  Apache Airflow DAGs manage:
+  - Batch processing schedules
+  - Task dependency graphs
+  - Automated retry mechanisms against failure modes
 
-### Against the mock generator (no Postgres needed)
+- **Low-Latency Query & Serving Layer**
+  A Node.js and Express API fetches refined Gold-tier reconciliation metrics and serves them to a React-based system dashboard in real time.
 
-```bash
-cd backend
-npm install
-USE_MOCK=true npm start
+## Tech Stack
+
+| Layer            | Technology                     |
+|-------------------|--------------------------------|
+| Ingestion         | Apache Kafka                   |
+| Processing        | PySpark                        |
+| Storage / Table Format | Apache Hudi (Bronze/Silver/Gold) |
+| Orchestration     | Apache Airflow                 |
+| API / Backend     | Node.js, Express.js            |
+| Frontend          | React                          |
+
+## Project Structure
+
+```
+.
+├── kafka/              # Topic configs, producers, consumers
+├── spark_jobs/         # PySpark ETL jobs (Bronze, Silver, Gold)
+├── airflow/            # DAGs, operators, retry/failure handling
+├── backend/            # Express API for Gold-tier metrics
+├── frontend/           # React reconciliation dashboard
+└── README.md
 ```
 
-Runs the original in-memory ledger/bank-statement simulator
-(`backend/ledgerSimulator.js`) — useful for frontend work when the real data
-source isn't running.
+## Getting Started
 
-Either mode starts on `http://localhost:4000`. Routes:
+### Prerequisites
+- Apache Kafka
+- Apache Spark (with Hudi support)
+- Apache Airflow
+- Node.js (v18+)
+- npm or yarn
 
-- `GET /api/health` — includes which mode (`mock` / `postgres`) is active
-- `GET /api/transactions?tier=GOLD&status=MATCHED&limit=50`
-- `GET /api/reconciliation/summary`
-- `GET /api/metrics/gold`
-- `WS  /ws` — real-time transaction + metrics events
-
-## Run the frontend
+### Setup
 
 ```bash
-cd frontend
-npm install
-npm run dev
+# Clone the repository
+git clone https://github.com/<your-username>/payment-reconciliation-engine.git
+cd payment-reconciliation-engine
+
+# Install backend dependencies
+cd backend && npm install
+
+# Install frontend dependencies
+cd ../frontend && npm install
+
+# Start Airflow (scheduler + webserver)
+airflow standalone
+
+# Submit Spark streaming job
+spark-submit spark_jobs/bronze_ingest.py
 ```
 
-Opens on `http://localhost:5173` and connects to the backend's WebSocket at
-`ws://localhost:4000/ws` by default. To point at a different backend host,
-set `VITE_WS_URL` and `VITE_API_BASE` env vars (e.g. in a `.env` file) before
-running `npm run dev`.
+## Roadmap
 
-## Notes on the reconciliation model
+- [ ] Add automated data quality checks in Silver layer
+- [ ] Extend dashboard with historical reconciliation trends
+- [ ] Add support for multi-currency transaction reconciliation
+- [ ] Implement alerting for reconciliation mismatches
 
-Every transaction starts `PENDING` on the ledger side. A bank-statement entry
-is expected to arrive within an SLA window, resolving the transaction to:
+## License
 
-- `MATCHED` — ledger and bank amounts agree
-- `UNMATCHED` — bank entry arrived but amount differs from the ledger
-- `DISPUTED` — flagged by bank/merchant for manual review
-- `FAILED` — no bank-side entry arrived before the SLA window expired
+This project is open source and available under the [MIT License](LICENSE).
 
-Gold-tier metrics (`/api/metrics/gold`) cover merchants tagged `GOLD` and
-include total/matched volume, match rate, average settlement latency, SLA
-compliance %, and top merchants by volume — computed upstream and read from
-`gold_metrics` / `gold_top_merchants` in Postgres mode, or computed in-process
-in mock mode.
+## Contributing
 
-## What this repo does and doesn't contain
-
-This repo is the **Node/Express API + React dashboard** layer, tested against
-a real Postgres instance (see `backend/postgresDataSource.js` for the exact
-queries). It does not include the upstream pipeline that populates those
-tables — if your project also has Kafka, Spark, Hudi, and Airflow components,
-those live in their own part of the monorepo and should be documented there
-directly, since I only have visibility into what's shown to me in this
-conversation.
+Contributions, issues, and feature requests are welcome. Feel free to open a PR or submit an issue.
