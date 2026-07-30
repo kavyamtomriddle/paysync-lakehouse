@@ -1,0 +1,17 @@
+{
+  "name": "settlement-engine-backend",
+  "version": "1.0.0",
+  "description": "Real-time payment settlement engine - Node/Express backend with mock ledger simulator",
+  "main": "server.js",
+  "type": "commonjs",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node server.js"
+  },
+  "dependencies": {
+    "express": "^4.19.2",
+    "cors": "^2.8.5",
+    "ws": "^8.18.0",
+    "pg": "^8.12.0"
+  }
+}
